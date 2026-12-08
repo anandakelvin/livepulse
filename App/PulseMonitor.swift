@@ -47,18 +47,29 @@ final class PulseMonitor: NSObject, ObservableObject {
         }
         state = .starting
         note = nil
-        let workout = HKObjectType.workoutType()
-        store.requestAuthorization(toShare: [workout], read: [heartRate]) { [weak self] _, error in
+        store.requestAuthorization(toShare: [.workoutType()], read: [heartRate]) { [weak self] _, error in
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let error {
                     self.fail(error.localizedDescription)
-                } else if self.store.authorizationStatus(for: workout) != .sharingAuthorized {
-                    self.fail("Allow Workouts: Settings > Privacy > Health > LivePulse.")
                 } else {
-                    self.beginSession()
+                    self.beginSessionWhenAllowed(checksLeft: 6)
                 }
             }
+        }
+    }
+
+    /// Right after the permission screen closes, HealthKit can still report the old
+    /// answer for a moment, so check for up to 3 seconds before giving up.
+    private func beginSessionWhenAllowed(checksLeft: Int) {
+        if store.authorizationStatus(for: .workoutType()) == .sharingAuthorized {
+            beginSession()
+        } else if checksLeft > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.beginSessionWhenAllowed(checksLeft: checksLeft - 1)
+            }
+        } else {
+            fail("Allow Workouts: Settings > Privacy > Health > LivePulse.")
         }
     }
 
