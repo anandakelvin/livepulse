@@ -5,6 +5,8 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("redrawSeconds") private var redrawSeconds = 15
     @AppStorage("autoStopHours") private var autoStopHours = 0
+    @AppStorage("alwaysLive") private var alwaysLive = false
+    @AppStorage("liveMinutes") private var liveMinutes = 5
 
     var body: some View {
         NavigationStack {
@@ -21,7 +23,11 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if let reading = monitor.reading {
+                    if let liveUntil = monitor.liveUntil {
+                        Text("Live until \(liveUntil.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else if let reading = monitor.reading {
                         Text("at \(reading.date.formatted(date: .omitted, time: .standard))")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -45,22 +51,38 @@ struct ContentView: View {
                             .multilineTextAlignment(.center)
                     }
 
-                    Picker("Update watch face", selection: $redrawSeconds) {
-                        Text("Every 5 s").tag(5)
-                        Text("Every 15 s").tag(15)
-                        Text("Every 30 s").tag(30)
-                        Text("Every 60 s").tag(60)
+                    if !alwaysLive {
+                        Picker("Live for", selection: $liveMinutes) {
+                            Text("1 min").tag(1)
+                            Text("5 min").tag(5)
+                            Text("15 min").tag(15)
+                        }
+                        .pickerStyle(.navigationLink)
                     }
-                    .pickerStyle(.navigationLink)
 
-                    Picker("Stop by itself", selection: $autoStopHours) {
-                        Text("Never").tag(0)
-                        Text("After 1 h").tag(1)
-                        Text("After 2 h").tag(2)
-                        Text("After 4 h").tag(4)
-                        Text("After 8 h").tag(8)
+                    Toggle(isOn: $alwaysLive) {
+                        Text("Always live")
+                        Text("Uses more battery")
                     }
-                    .pickerStyle(.navigationLink)
+
+                    if alwaysLive {
+                        Picker("Update watch face", selection: $redrawSeconds) {
+                            Text("Every 5 s").tag(5)
+                            Text("Every 15 s").tag(15)
+                            Text("Every 30 s").tag(30)
+                            Text("Every 60 s").tag(60)
+                        }
+                        .pickerStyle(.navigationLink)
+
+                        Picker("Stop by itself", selection: $autoStopHours) {
+                            Text("Never").tag(0)
+                            Text("After 1 h").tag(1)
+                            Text("After 2 h").tag(2)
+                            Text("After 4 h").tag(4)
+                            Text("After 8 h").tag(8)
+                        }
+                        .pickerStyle(.navigationLink)
+                    }
                 }
             }
             .navigationTitle("LivePulse")
@@ -68,6 +90,8 @@ struct ContentView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             monitor.setOnScreen(phase != .background)
         }
+        .onChange(of: alwaysLive) { monitor.updateLiveUntil() }
+        .onChange(of: liveMinutes) { monitor.updateLiveUntil() }
     }
 
     private var bpmText: String {

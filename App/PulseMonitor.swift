@@ -4,10 +4,15 @@ import HealthKit
 import WatchKit
 import WidgetKit
 
-/// Keeps a workout session running in the background. That does two things:
+/// Going live means keeping a workout session running in the background. That does two things:
 /// 1. the watch measures heart rate about every 5 seconds;
 /// 2. this app may redraw its complication without using up its daily budget.
 /// The workout is thrown away at the end, so it never shows up in Fitness.
+///
+/// The sensor uses a lot of battery while live, so there are two modes:
+/// - Smart (default): go live for a few minutes. The rest of the time, show the
+///   readings the watch takes by itself.
+/// - Always live: stay live until stopped.
 final class PulseMonitor: NSObject, ObservableObject {
     static let shared = PulseMonitor()
 
@@ -18,6 +23,8 @@ final class PulseMonitor: NSObject, ObservableObject {
     @Published private(set) var state: State = .idle
     @Published private(set) var reading: Reading? = Shared.load()
     @Published private(set) var note: String?
+    /// When Smart mode stops by itself. Nil in Always live mode.
+    @Published private(set) var liveUntil: Date?
 
     private let store = HKHealthStore()
     private let heartRate = HKQuantityType(.heartRate)
@@ -31,14 +38,27 @@ final class PulseMonitor: NSObject, ObservableObject {
     private var startedAt = Date()
     private var lastReadingAt = Date()
     private var housekeepingTimer: DispatchSourceTimer?
+    private var observer: HKObserverQuery?
+
+    private var alwaysLive: Bool { UserDefaults.standard.bool(forKey: "alwaysLive") }
 
     /// Stop by ourselves at this battery level.
     private let lowBattery: Float = 0.10
 
     // MARK: - Start and stop
 
-    /// Only ever called from the Start button. Starting a session ends any other
-    /// workout on the watch, so the app never starts one by itself.
+    /// Tapping the complication goes live in Smart mode, or stays live longer.
+    func complicationTapped() {
+        guard !alwaysLive else { return }
+        if session != nil {
+            updateLiveUntil()
+        } else {
+            start()
+        }
+    }
+
+    /// Only ever called after a tap. Starting a session ends any other workout on the
+    /// watch, so the app never starts one by itself.
     func start() {
         guard session == nil, state == .idle else { return }
         guard HKHealthStore.isHealthDataAvailable() else {
@@ -53,6 +73,7 @@ final class PulseMonitor: NSObject, ObservableObject {
                 if let error {
                     self.fail(error.localizedDescription)
                 } else {
+                    self.startBackgroundUpdates()
                     self.beginSessionWhenAllowed(checksLeft: 6)
                 }
             }
@@ -127,11 +148,25 @@ final class PulseMonitor: NSObject, ObservableObject {
         newBuilder.delegate = self
         session = newSession
         builder = newBuilder
+        Shared.isLive = true
+        updateLiveUntil()
         startHousekeeping()
+    }
+
+    /// Also called when the mode or the Live for setting changes.
+    func updateLiveUntil() {
+        guard session != nil, !alwaysLive else {
+            liveUntil = nil
+            return
+        }
+        let saved = UserDefaults.standard.integer(forKey: "liveMinutes")
+        liveUntil = Date().addingTimeInterval(Double(saved > 0 ? saved : 5) * 60)
     }
 
     private func fail(_ message: String) {
         note = message
+        liveUntil = nil
+        Shared.isLive = false
         stopHousekeeping()
         session = nil
         builder = nil
@@ -144,7 +179,12 @@ final class PulseMonitor: NSObject, ObservableObject {
             ended?.discardWorkout()
         }
         stopHousekeeping()
-        if let latest { redraw(latest) }
+        liveUntil = nil
+        Shared.isLive = false
+        if let latest {
+            reading = latest
+            redraw(latest)
+        }
         session = nil
         builder = nil
         state = .idle
@@ -159,20 +199,57 @@ final class PulseMonitor: NSObject, ObservableObject {
         lastReadingAt = Date()
         if isOnScreen { reading = new }
         redrawIfNeeded(new)
+        if let liveUntil, Date() >= liveUntil { stop() }
     }
 
     /// While the app is off screen, new readings don't touch its views at all.
     func setOnScreen(_ visible: Bool) {
         isOnScreen = visible
-        if visible, reading != latest { reading = latest }
+        guard visible else { return }
+        if reading != latest { reading = latest }
+        refreshFromHealth()
     }
 
-    /// Redraw when the number moved by 2 or more, and at least once a minute so it never looks old.
+    // MARK: - While not live: use the watch's own readings
+
+    func startBackgroundUpdates() {
+        if session == nil { Shared.isLive = false }
+        if let observer { store.stop(observer) }
+        let query = HKObserverQuery(sampleType: heartRate, predicate: nil) { [weak self] _, done, error in
+            guard error == nil, !Shared.isLive, let self else {
+                done()
+                return
+            }
+            self.refreshFromHealth(completion: done)
+        }
+        observer = query
+        store.execute(query)
+        store.enableBackgroundDelivery(for: heartRate, frequency: .immediate) { _, _ in }
+    }
+
+    func refreshFromHealth(completion: @escaping () -> Void = {}) {
+        Shared.newest { [weak self] newest in
+            DispatchQueue.main.async {
+                if let self, let newest, self.session == nil, newest != self.latest {
+                    self.latest = newest
+                    if self.isOnScreen { self.reading = newest }
+                    self.redraw(newest)
+                }
+                completion()
+            }
+        }
+    }
+
+    // MARK: - Redrawing the complication
+
+    /// Smart mode is only live for minutes, so it redraws on any change, up to every 5 seconds.
+    /// Always live redraws when the number moved by 2 or more. Both redraw at least once a
+    /// minute, so the number never looks old.
     private func redrawIfNeeded(_ new: Reading) {
         let saved = UserDefaults.standard.integer(forKey: "redrawSeconds")
-        let minimum = saved > 0 ? TimeInterval(saved) : 15
+        let minimum: TimeInterval = !alwaysLive ? 5 : saved > 0 ? TimeInterval(saved) : 15
         let elapsed = Date().timeIntervalSince(lastRedraw)
-        let moved = abs(new.bpm - lastDrawnBPM) >= 2
+        let moved = abs(new.bpm - lastDrawnBPM) >= (alwaysLive ? 2 : 1)
         // Half a second of slack, so a reading at 14.9 s isn't skipped until 19.9 s.
         guard (moved && elapsed >= minimum - 0.5) || elapsed >= max(minimum, 60) - 0.5 else { return }
         redraw(new)
@@ -211,7 +288,9 @@ final class PulseMonitor: NSObject, ObservableObject {
             stop(note: "Stopped: low battery.")
         } else if now.timeIntervalSince(lastReadingAt) > 600 {
             stop(note: "Stopped: no reading for 10 minutes.")
-        } else if hours > 0, now.timeIntervalSince(startedAt) >= Double(hours) * 3600 {
+        } else if let liveUntil, now >= liveUntil {
+            stop()
+        } else if alwaysLive, hours > 0, now.timeIntervalSince(startedAt) >= Double(hours) * 3600 {
             stop(note: "Stopped after \(hours) h.")
         }
     }

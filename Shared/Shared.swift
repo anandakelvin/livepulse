@@ -1,4 +1,5 @@
 import Foundation
+import HealthKit
 
 /// One heart rate measurement.
 struct Reading: Equatable {
@@ -9,6 +10,8 @@ struct Reading: Equatable {
 /// Data shared between the app and its complication, through the App Group.
 enum Shared {
     static let widgetKind = "LivePulseComplication"
+    /// Opened by tapping the complication.
+    static let liveURL = URL(string: "livepulse://live")
 
     /// Comes from LPAppGroup in Info.plist, so the ID is set in one place (LP_BASE_ID).
     private static let defaults: UserDefaults? = {
@@ -27,5 +30,49 @@ enum Shared {
         let time = defaults.double(forKey: "date")
         guard bpm > 0, time > 0 else { return nil }
         return Reading(bpm: bpm, date: Date(timeIntervalSince1970: time))
+    }
+
+    /// True while our own workout session is measuring.
+    static var isLive: Bool {
+        get { defaults?.bool(forKey: "isLive") ?? false }
+        set { defaults?.set(newValue, forKey: "isLive") }
+    }
+
+    private static let store = HKHealthStore()
+
+    /// The newest reading there is: ours, or one the watch took by itself.
+    static func newest(completion: @escaping (Reading?) -> Void) {
+        let ours = load()
+        if isLive, let ours, Date().timeIntervalSince(ours.date) < 90 {
+            completion(ours)
+            return
+        }
+        guard HKHealthStore.isHealthDataAvailable() else {
+            completion(ours)
+            return
+        }
+        let newestFirst = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
+        let query = HKSampleQuery(
+            sampleType: HKQuantityType(.heartRate),
+            predicate: nil,
+            limit: 1,
+            sortDescriptors: [newestFirst]
+        ) { _, samples, _ in
+            guard let sample = samples?.first as? HKQuantitySample else {
+                completion(ours)
+                return
+            }
+            let unit = HKUnit.count().unitDivided(by: .minute())
+            let theirs = Reading(
+                bpm: Int(sample.quantity.doubleValue(for: unit).rounded()),
+                date: sample.endDate
+            )
+            if let ours, ours.date >= theirs.date {
+                completion(ours)
+            } else {
+                completion(theirs)
+            }
+        }
+        store.execute(query)
     }
 }

@@ -2,24 +2,37 @@
 
 # LivePulse
 
-A heart rate complication for Apple Watch that stays up to date.
+A heart rate complication for Apple Watch. Tap it to go live.
 
-Outside a workout, most Apple Watches measure heart rate only every few minutes, and watchOS lets an app refresh its complication in the background about four times an hour. Together, the number on your watch face can be 10 to 20 minutes old. LivePulse brings that down to seconds.
+Outside a workout, most Apple Watches measure heart rate only every few minutes, and watchOS lets an app refresh its complication in the background about four times an hour. Together, the number on your watch face can be 10 to 20 minutes old. With LivePulse, one tap gets you a live number, and you can always tell an old number from a new one.
 
 <p>
   <img src="docs/watch-face.png" width="200" alt="Watch face with two LivePulse complications showing 64 BPM">
-  <img src="docs/app.png" width="200" alt="LivePulse app showing 58 BPM and a Stop button">
-  <img src="docs/settings.png" width="200" alt="LivePulse settings: Update watch face and Stop by itself">
+  <img src="docs/app.png" width="200" alt="LivePulse app showing 62 BPM, live until 11.29, with a Stop button">
 </p>
 
 <sub>Screenshots from the watchOS simulator.</sub>
 
 ## How it works
 
-- LivePulse keeps a workout session running in the background. During a workout, the watch measures heart rate about every 5 seconds.
-- An app that is running a workout can also [reload its complication without using up its refresh budget](https://developer.apple.com/forums/thread/819899).
-- The workout is discarded when you stop, so it isn't saved to Fitness.
-- If readings stop for 2 minutes, the complication shows how old the number is (`2m+`, `15m+`, `1h+`).
+LivePulse has two modes.
+
+**Smart mode** (default) saves battery:
+
+- **Most of the time,** the complication shows the latest reading from Apple Health, usually one the watch took by itself.
+- **When you tap it,** LivePulse goes live for 5 minutes, then stops by itself.
+
+**Always live** stays live until you stop it, and uses a lot more battery.
+
+Going live means running a workout session in the background:
+
+- During a workout, the watch measures heart rate about every 5 seconds.
+- An app that is running a workout can [reload its complication without using up its refresh budget](https://developer.apple.com/forums/thread/819899).
+- The workout is discarded at the end, so it isn't saved to Fitness.
+
+### New or old?
+
+After 2 minutes without a new reading, the complication shows the number's age, such as `2m+`, `10m+` or `1h+`. No age means the number is new.
 
 ## Requirements
 
@@ -41,7 +54,7 @@ Tested on an Apple Watch Series 9 with watchOS 26.5, built with Xcode 26.4.
 2. Open `LivePulse.xcodeproj`. Under **Signing & Capabilities**, pick your team for both targets.
 3. Choose your watch and press **Run**.
 4. On the watch, open LivePulse, tap **Start** and allow Health access.
-5. Add the LivePulse complication to your watch face.
+5. Add the LivePulse complication to your watch face. From now on, tap it to go live.
 
 With a free Apple account, the app may expire after 7 days. If it does, run it again from Xcode.
 
@@ -59,19 +72,22 @@ Use the identifier from the list. The watch's name often doesn't work.
 
 ## Settings
 
-| Setting | Options | Default |
-| --- | --- | --- |
-| Update watch face | 5, 15, 30 or 60 seconds | 15 seconds |
-| Stop by itself | Never, or after 1, 2, 4 or 8 hours | Never |
+| Setting | Mode | Options | Default |
+| --- | --- | --- | --- |
+| Live for | Smart | 1, 5 or 15 minutes | 5 minutes |
+| Always live | Both | On or off | Off |
+| Update watch face | Always live | 5, 15, 30 or 60 seconds | 15 seconds |
+| Stop by itself | Always live | Never, or after 1, 2, 4 or 8 hours | Never |
 
-It also stops at 10% battery, or after 10 minutes without a reading.
+While live, it also stops at 10% battery, or after 10 minutes without a reading.
 
 ## Good to know
 
-- **Battery:** the heart rate sensor runs the whole time, and apps can't turn it off during a workout session. Expect noticeable drain.
-- **Other workouts:** the watch runs one workout at a time. Starting one ends LivePulse, and starting LivePulse ends the other one.
-- **Activity rings:** a running session can move them.
-- **Return to app:** watchOS may bring LivePulse back on screen. To stay on your watch face, turn off Return to App for LivePulse under Return to Clock in the Watch app's General settings.
+- **Battery:** the heart rate sensor runs the whole time LivePulse is live, and apps can't turn it off during a workout session. In Always live mode, an Apple Watch Series 9 lost about 12% an hour.
+- **Low Power Mode:** leave it off in Smart mode. It stops the watch's own heart rate readings.
+- **Other workouts:** the watch runs one workout at a time. Going live, which includes tapping the complication in Smart mode, ends any other workout. Starting another workout ends LivePulse's live session.
+- **Activity rings:** going live can move them.
+- **Return to app:** watchOS may bring LivePulse back on screen while it's live. To stay on your watch face, turn off Return to App for LivePulse under Return to Clock in the Watch app's General settings.
 
 LivePulse is not a medical device. Don't use it for diagnosis or emergencies.
 

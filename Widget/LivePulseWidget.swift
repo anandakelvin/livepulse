@@ -36,26 +36,28 @@ struct PulseProvider: TimelineProvider {
         if context.isPreview {
             completion(placeholder(in: context))
         } else {
-            completion(PulseEntry(date: Date(), reading: Shared.load()))
+            Shared.newest { completion(PulseEntry(date: Date(), reading: $0)) }
         }
     }
 
     /// The first entry is the current number. The rest only play if no newer reading
     /// replaces this timeline: they mark the number as old. Every entry is drawn on every
-    /// redraw, so keep the list short.
+    /// redraw, so keep the list short while live.
     func getTimeline(in context: Context, completion: @escaping (Timeline<PulseEntry>) -> Void) {
-        let now = Date()
-        let reading = Shared.load()
-        var entries = [PulseEntry(date: now, reading: reading)]
-        if let reading {
-            for minutes in [2, 15, 60] {
-                let date = reading.date.addingTimeInterval(Double(minutes) * 60 + 1)
-                if date > now {
-                    entries.append(PulseEntry(date: date, reading: reading))
+        Shared.newest { reading in
+            let now = Date()
+            var entries = [PulseEntry(date: now, reading: reading)]
+            if let reading {
+                let marks = Shared.isLive ? [2, 15, 60] : [2, 5, 10, 15, 20, 30, 45, 60, 120]
+                for minutes in marks {
+                    let date = reading.date.addingTimeInterval(Double(minutes) * 60 + 1)
+                    if date > now {
+                        entries.append(PulseEntry(date: date, reading: reading))
+                    }
                 }
             }
+            completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60))))
         }
-        completion(Timeline(entries: entries, policy: .never))
     }
 }
 
@@ -63,6 +65,7 @@ struct PulseComplication: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: Shared.widgetKind, provider: PulseProvider()) { entry in
             PulseView(entry: entry)
+                .widgetURL(Shared.liveURL)
                 .containerBackground(for: .widget) { Color.clear }
         }
         .configurationDisplayName("Heart Rate")
