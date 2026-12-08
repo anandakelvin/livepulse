@@ -6,6 +6,14 @@ A heart rate complication for Apple Watch that stays up to date.
 
 Outside a workout, most Apple Watches measure heart rate only every few minutes, and watchOS lets an app refresh its complication in the background about four times an hour. Together, the number on your watch face can be 10 to 20 minutes old. LivePulse brings that down to seconds.
 
+<p>
+  <img src="docs/watch-face.png" width="200" alt="Watch face with two LivePulse complications showing 64 BPM">
+  <img src="docs/app.png" width="200" alt="LivePulse app showing 58 BPM and a Stop button">
+  <img src="docs/settings.png" width="200" alt="LivePulse settings: Update watch face and Stop by itself">
+</p>
+
+<sub>Screenshots from the watchOS simulator.</sub>
+
 ## How it works
 
 - LivePulse keeps a workout session running in the background. During a workout, the watch measures heart rate about every 5 seconds.
