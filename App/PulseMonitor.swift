@@ -1,0 +1,256 @@
+import Combine
+import Foundation
+import HealthKit
+import WatchKit
+import WidgetKit
+
+/// Keeps a workout session running in the background. That does two things:
+/// 1. the watch measures heart rate about every 5 seconds;
+/// 2. this app may redraw its complication without using up its daily budget.
+/// The workout is thrown away at the end, so it never shows up in Fitness.
+final class PulseMonitor: NSObject, ObservableObject {
+    static let shared = PulseMonitor()
+
+    enum State: Equatable {
+        case idle, starting, running
+    }
+
+    @Published private(set) var state: State = .idle
+    @Published private(set) var reading: Reading? = Shared.load()
+    @Published private(set) var note: String?
+
+    private let store = HKHealthStore()
+    private let heartRate = HKQuantityType(.heartRate)
+    private let bpmUnit = HKUnit.count().unitDivided(by: .minute())
+    private var session: HKWorkoutSession?
+    private var builder: HKLiveWorkoutBuilder?
+    private var lastRedraw = Date.distantPast
+    private var lastDrawnBPM = 0
+    private var latest: Reading? = Shared.load()
+    private var isOnScreen = true
+    private var startedAt = Date()
+    private var lastReadingAt = Date()
+    private var housekeepingTimer: DispatchSourceTimer?
+
+    /// Stop by ourselves at this battery level.
+    private let lowBattery: Float = 0.10
+
+    // MARK: - Start and stop
+
+    /// Only ever called from the Start button. Starting a session ends any other
+    /// workout on the watch, so the app never starts one by itself.
+    func start() {
+        guard session == nil, state == .idle else { return }
+        guard HKHealthStore.isHealthDataAvailable() else {
+            note = "Health isn't available."
+            return
+        }
+        state = .starting
+        note = nil
+        let workout = HKObjectType.workoutType()
+        store.requestAuthorization(toShare: [workout], read: [heartRate]) { [weak self] _, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let error {
+                    self.fail(error.localizedDescription)
+                } else if self.store.authorizationStatus(for: workout) != .sharingAuthorized {
+                    self.fail("Allow Workouts: Settings > Privacy > Health > LivePulse.")
+                } else {
+                    self.beginSession()
+                }
+            }
+        }
+    }
+
+    func stop(note: String? = nil) {
+        guard let session else { return }
+        self.note = note
+        session.end()
+    }
+
+    /// watchOS relaunches the app with this if it crashed during a session.
+    func recover() {
+        store.recoverActiveWorkoutSession { [weak self] recovered, _ in
+            DispatchQueue.main.async {
+                guard let self, let recovered, self.session == nil else { return }
+                self.attach(recovered)
+                self.startedAt = recovered.startDate ?? Date()
+                self.state = .running
+            }
+        }
+    }
+
+    private func beginSession() {
+        let configuration = HKWorkoutConfiguration()
+        configuration.activityType = .mindAndBody
+        configuration.locationType = .indoor
+        do {
+            let newSession = try HKWorkoutSession(healthStore: store, configuration: configuration)
+            attach(newSession)
+            let now = Date()
+            newSession.startActivity(with: now)
+            builder?.beginCollection(withStart: now) { [weak self] success, error in
+                guard !success else { return }
+                DispatchQueue.main.async {
+                    self?.stop(note: error?.localizedDescription ?? "Couldn't read the sensor.")
+                }
+            }
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    private func attach(_ newSession: HKWorkoutSession) {
+        let newBuilder = newSession.associatedWorkoutBuilder()
+        let source = HKLiveWorkoutDataSource(
+            healthStore: store,
+            workoutConfiguration: newSession.workoutConfiguration
+        )
+        // Heart rate only: no calories, no distance.
+        for type in source.typesToCollect where type != heartRate {
+            source.disableCollection(for: type)
+        }
+        source.enableCollection(for: heartRate, predicate: nil)
+        newBuilder.dataSource = source
+        newSession.delegate = self
+        newBuilder.delegate = self
+        session = newSession
+        builder = newBuilder
+        startHousekeeping()
+    }
+
+    private func fail(_ message: String) {
+        note = message
+        stopHousekeeping()
+        session = nil
+        builder = nil
+        state = .idle
+    }
+
+    private func finish() {
+        let ended = builder
+        ended?.endCollection(withEnd: Date()) { _, _ in
+            ended?.discardWorkout()
+        }
+        stopHousekeeping()
+        if let latest { redraw(latest) }
+        session = nil
+        builder = nil
+        state = .idle
+    }
+
+    // MARK: - New readings
+
+    private func publish(_ new: Reading) {
+        guard session != nil else { return }
+        if let latest, new.date < latest.date { return }
+        latest = new
+        lastReadingAt = Date()
+        if isOnScreen { reading = new }
+        redrawIfNeeded(new)
+    }
+
+    /// While the app is off screen, new readings don't touch its views at all.
+    func setOnScreen(_ visible: Bool) {
+        isOnScreen = visible
+        if visible, reading != latest { reading = latest }
+    }
+
+    /// Redraw when the number moved by 2 or more, and at least once a minute so it never looks old.
+    private func redrawIfNeeded(_ new: Reading) {
+        let saved = UserDefaults.standard.integer(forKey: "redrawSeconds")
+        let minimum = saved > 0 ? TimeInterval(saved) : 15
+        let elapsed = Date().timeIntervalSince(lastRedraw)
+        let moved = abs(new.bpm - lastDrawnBPM) >= 2
+        // Half a second of slack, so a reading at 14.9 s isn't skipped until 19.9 s.
+        guard (moved && elapsed >= minimum - 0.5) || elapsed >= max(minimum, 60) - 0.5 else { return }
+        redraw(new)
+    }
+
+    private func redraw(_ new: Reading) {
+        Shared.save(new)
+        lastRedraw = Date()
+        lastDrawnBPM = new.bpm
+        WidgetCenter.shared.reloadTimelines(ofKind: Shared.widgetKind)
+    }
+
+    // MARK: - Once a minute: should we still be running?
+
+    private func startHousekeeping() {
+        startedAt = Date()
+        lastReadingAt = Date()
+        WKInterfaceDevice.current().isBatteryMonitoringEnabled = true
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 60, repeating: 60, leeway: .seconds(15))
+        timer.setEventHandler { [weak self] in self?.housekeeping() }
+        timer.resume()
+        housekeepingTimer = timer
+    }
+
+    private func stopHousekeeping() {
+        housekeepingTimer?.cancel()
+        housekeepingTimer = nil
+    }
+
+    private func housekeeping() {
+        let now = Date()
+        let battery = WKInterfaceDevice.current().batteryLevel
+        let hours = UserDefaults.standard.integer(forKey: "autoStopHours")
+        if battery >= 0, battery <= lowBattery {
+            stop(note: "Stopped: low battery.")
+        } else if now.timeIntervalSince(lastReadingAt) > 600 {
+            stop(note: "Stopped: no reading for 10 minutes.")
+        } else if hours > 0, now.timeIntervalSince(startedAt) >= Double(hours) * 3600 {
+            stop(note: "Stopped after \(hours) h.")
+        }
+    }
+}
+
+// MARK: - HealthKit callbacks (these arrive on a background queue)
+
+extension PulseMonitor: HKWorkoutSessionDelegate {
+    func workoutSession(
+        _ workoutSession: HKWorkoutSession,
+        didChangeTo toState: HKWorkoutSessionState,
+        from fromState: HKWorkoutSessionState,
+        date: Date
+    ) {
+        DispatchQueue.main.async {
+            guard workoutSession === self.session else { return }
+            switch toState {
+            case .running:
+                self.state = .running
+            case .ended:
+                self.finish()
+            default:
+                break
+            }
+        }
+    }
+
+    func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {
+        DispatchQueue.main.async {
+            guard workoutSession === self.session else { return }
+            self.note = error.localizedDescription
+            self.finish()
+        }
+    }
+}
+
+extension PulseMonitor: HKLiveWorkoutBuilderDelegate {
+    func workoutBuilder(
+        _ workoutBuilder: HKLiveWorkoutBuilder,
+        didCollectDataOf collectedTypes: Set<HKSampleType>
+    ) {
+        guard collectedTypes.contains(heartRate),
+              let statistics = workoutBuilder.statistics(for: heartRate),
+              let quantity = statistics.mostRecentQuantity() else { return }
+        let new = Reading(
+            bpm: Int(quantity.doubleValue(for: bpmUnit).rounded()),
+            date: statistics.mostRecentQuantityDateInterval()?.end ?? Date()
+        )
+        DispatchQueue.main.async { self.publish(new) }
+    }
+
+    func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {}
+}
