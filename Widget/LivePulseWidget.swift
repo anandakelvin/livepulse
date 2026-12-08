@@ -45,6 +45,7 @@ struct PulseProvider: TimelineProvider {
     /// redraw, so keep the list short while live.
     func getTimeline(in context: Context, completion: @escaping (Timeline<PulseEntry>) -> Void) {
         Shared.newest { reading in
+            if !Shared.isLive { Shared.log("Face", reading) }
             let now = Date()
             var entries = [PulseEntry(date: now, reading: reading)]
             if let reading {
@@ -56,7 +57,7 @@ struct PulseProvider: TimelineProvider {
                     }
                 }
             }
-            completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60))))
+            completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(10 * 60))))
         }
     }
 }

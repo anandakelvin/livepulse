@@ -188,6 +188,7 @@ final class PulseMonitor: NSObject, ObservableObject {
         session = nil
         builder = nil
         state = .idle
+        Task { @MainActor in BackgroundRefresh.schedule() }
     }
 
     // MARK: - New readings
@@ -220,16 +221,17 @@ final class PulseMonitor: NSObject, ObservableObject {
                 done()
                 return
             }
-            self.refreshFromHealth(completion: done)
+            self.refreshFromHealth(source: "Health", completion: done)
         }
         observer = query
         store.execute(query)
         store.enableBackgroundDelivery(for: heartRate, frequency: .immediate) { _, _ in }
     }
 
-    func refreshFromHealth(completion: @escaping () -> Void = {}) {
+    func refreshFromHealth(source: String? = nil, completion: @escaping () -> Void = {}) {
         Shared.newest { [weak self] newest in
             DispatchQueue.main.async {
+                if let source { Shared.log(source, newest) }
                 if let self, let newest, self.session == nil, newest != self.latest {
                     self.latest = newest
                     if self.isOnScreen { self.reading = newest }

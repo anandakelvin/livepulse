@@ -38,6 +38,16 @@ enum Shared {
         set { defaults?.set(newValue, forKey: "isLive") }
     }
 
+    /// The last background updates, newest first, to see what wakes us and how often.
+    static var updateLog: [String] { defaults?.stringArray(forKey: "updateLog") ?? [] }
+
+    static func log(_ source: String, _ reading: Reading?) {
+        let now = Date().formatted(date: .omitted, time: .shortened)
+        let found = reading.map { "\($0.bpm) at \($0.date.formatted(date: .omitted, time: .shortened))" }
+        let line = "\(now) \(source): \(found ?? "no reading")"
+        defaults?.set(Array(([line] + updateLog).prefix(40)), forKey: "updateLog")
+    }
+
     private static let store = HKHealthStore()
 
     /// The newest reading there is: ours, or one the watch took by itself.

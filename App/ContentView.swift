@@ -83,12 +83,15 @@ struct ContentView: View {
                         }
                         .pickerStyle(.navigationLink)
                     }
+
+                    NavigationLink("Update log") { UpdateLog() }
                 }
             }
             .navigationTitle("LivePulse")
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             monitor.setOnScreen(phase != .background)
+            if phase == .background { BackgroundRefresh.schedule() }
         }
         .onChange(of: alwaysLive) { monitor.updateLiveUntil() }
         .onChange(of: liveMinutes) { monitor.updateLiveUntil() }
@@ -104,5 +107,17 @@ struct ContentView: View {
         case .starting: return "Starting..."
         case .running: return "Stop"
         }
+    }
+}
+
+struct UpdateLog: View {
+    @State private var lines: [String] = []
+
+    var body: some View {
+        List(lines.indices, id: \.self) { index in
+            Text(lines[index]).font(.caption2)
+        }
+        .navigationTitle("Update log")
+        .onAppear { lines = Shared.updateLog }
     }
 }
